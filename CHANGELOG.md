@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.24.1 — 2026-12-24
+
+- Discover and extract Antigravity `.system_generated/logs/transcript.jsonl` conversation turns (`USER_INPUT` and `PLANNER_RESPONSE`) alongside top-level `.md`/`.txt` artifacts, and count transcript-only Antigravity sessions in `gyrus doctor`.
+
 ## 2026.10.16.2 — 2026-10-16
 
 - Redesign gyrus.sh with a focused homepage and a custom handoff illustration. Move installation, configuration, commands, privacy, and troubleshooting into a dedicated Docs page, replacing outdated model, cost, and benchmark claims.

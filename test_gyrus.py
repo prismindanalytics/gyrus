@@ -333,6 +333,62 @@ class TestExtractors(unittest.TestCase):
         self.assertIn("pricing strategy", text)
         self.assertIn("freemium", text)
 
+    def test_extract_and_find_antigravity_transcript(self):
+        session_dir = os.path.join(self.tmpdir, "conv-abc")
+        logs_dir = os.path.join(session_dir, ".system_generated", "logs")
+        os.makedirs(logs_dir)
+        transcript = os.path.join(logs_dir, "transcript.jsonl")
+        rows = [
+            {
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": "2026-12-24T16:05:38Z",
+                "content": (
+                    "<USER_REQUEST>\nShip v2 API for /Users/haohu/Documents/GitHub/beacon\n</USER_REQUEST>\n"
+                    "<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>"
+                ),
+            },
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-24T16:05:40Z",
+                "thinking": "internal chain of thought must not leak",
+                "tool_calls": [{"name": "run_command"}],
+            },
+            {
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "created_at": "2026-12-24T16:05:41Z",
+                "content": "raw tool output noise",
+            },
+            {
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-24T16:05:45Z",
+                "content": "Deployed v2 API and switched default route.",
+            },
+        ]
+        with open(transcript, "w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+
+        text = extract_antigravity_session(session_dir)
+        self.assertIn("user: Ship v2 API", text)
+        self.assertIn("assistant: Deployed v2 API and switched default route.", text)
+        self.assertNotIn("ADDITIONAL_METADATA", text)
+        self.assertNotIn("internal chain of thought", text)
+        self.assertNotIn("raw tool output noise", text)
+
+        with patch.object(ingest, "ANTIGRAVITY_BRAIN", self.tmpdir):
+            found = ingest.find_antigravity_sessions({"processed_sessions": {}})
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["session_id"], "conv-abc")
+        self.assertEqual(found[0]["workspace"], "beacon")
+
     def test_extract_copilot(self):
         path = os.path.join(self.tmpdir, "chat.jsonl")
         lines = [
@@ -954,6 +1010,8 @@ class TestDoctorSources(unittest.TestCase):
         self.add_file("cowork", "workspace/group/local_orphan/.claude/projects/repo/a.jsonl")
         self.add_file("antigravity", "session/task.md")
         self.add_file("antigravity", "session/walkthrough.txt")
+        self.add_file("antigravity", "session/.system_generated/logs/transcript.jsonl")
+        self.add_file("antigravity", "transcript-only/.system_generated/logs/transcript.jsonl")
         self.add_file("cursor", "workspace/state.vscdb")
         self.add_file("copilot", "workspace/chatSessions/session.jsonl")
         self.add_file("cline", "task/api_conversation_history.json")
@@ -962,10 +1020,10 @@ class TestDoctorSources(unittest.TestCase):
         self.add_file("opencode", "workspace/session.json")
         status, _, detail, _ = self.check_sources()
         self.assertEqual(status, "ok")
-        self.assertEqual(detail, ", ".join(
-            f"{name} (1)" for name in (
-                "claude-code", "cowork", "antigravity", "cursor", "copilot",
-                "cline", "continue", "opencode")))
+        self.assertEqual(detail, ", ".join([
+            "claude-code (1)", "cowork (1)", "antigravity (2)", "cursor (1)",
+            "copilot (1)", "cline (1)", "continue (1)", "opencode (1)",
+        ]))
 
     def test_missing_sources_indexes_and_named_directories_are_not_sessions(self):
         self.paths["codex"] = str(self.base / "missing")

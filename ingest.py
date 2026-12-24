@@ -10,7 +10,7 @@ Knowledge pages are local markdown files by default.
 https://gyrus.sh
 """
 
-__version__ = "2026.10.16.2"
+__version__ = "2026.12.24.1"
 
 import argparse
 import atexit
@@ -808,9 +808,9 @@ def find_cowork_sessions(state):
 
 
 def _extract_workspace_from_content(file_paths):
-    """Extract repo name from file:// paths found in content files."""
+    """Extract repo name from file:// or local paths found in content files."""
     import re
-    pattern = re.compile(r'file:///Users/[^/]+/Documents/(?:GitHub|iOS)/([^/\s"\'<>]+)')
+    pattern = re.compile(r'(?:file://)?/Users/[^/]+/Documents/(?:GitHub|iOS)/([^/\s"\'<>\\]+)')
     for fpath in file_paths:
         try:
             content = Path(fpath).read_text(errors="ignore")
@@ -826,6 +826,10 @@ def _extract_workspace_from_content(file_paths):
     return ""
 
 
+def _antigravity_transcript_path(session_dir):
+    return os.path.join(session_dir, ".system_generated", "logs", "transcript.jsonl")
+
+
 def find_antigravity_sessions(state):
     sessions = []
     if not os.path.isdir(ANTIGRAVITY_BRAIN):
@@ -837,12 +841,15 @@ def find_antigravity_sessions(state):
         md_files = glob.glob(os.path.join(session_dir, "*.md"))
         txt_files = glob.glob(os.path.join(session_dir, "*.txt"))
         all_files = md_files + txt_files
+        transcript_path = _antigravity_transcript_path(session_dir)
+        if os.path.isfile(transcript_path):
+            all_files.append(transcript_path)
         if not all_files:
             continue
         mtime = max(os.path.getmtime(f) for f in all_files)
         last_processed = state["processed_sessions"].get(f"antigravity:{session_id}", 0)
         if mtime > last_processed:
-            workspace = _extract_workspace_from_content(md_files + txt_files)
+            workspace = _extract_workspace_from_content(all_files)
             sessions.append({
                 "type": "antigravity", "path": session_dir,
                 "session_id": session_id, "mtime": mtime,
@@ -1117,15 +1124,61 @@ def find_claude_memory_sessions(state):
 # ─── Session Extraction ───
 
 
+def _clean_antigravity_user_text(content):
+    """Extract the user prompt from Antigravity's XML-wrapped USER_INPUT."""
+    if not isinstance(content, str):
+        return ""
+    match = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", content, re.DOTALL)
+    if match:
+        return match.group(1).strip()
+    cleaned = re.sub(
+        r"<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>.*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>",
+        "", content, flags=re.DOTALL,
+    )
+    return cleaned.strip()
+
+
 def extract_antigravity_session(session_dir, max_chars=30000):
     parts = []
     for ext in ("*.md", "*.txt"):
         for f in sorted(glob.glob(os.path.join(session_dir, ext))):
             try:
                 with open(f) as fh:
-                    parts.append(fh.read())
+                    text = fh.read().strip()
+                    if text:
+                        parts.append(text)
             except Exception:
                 pass
+    transcript_path = _antigravity_transcript_path(session_dir)
+    if os.path.isfile(transcript_path):
+        messages = []
+        seen = set()
+        try:
+            with open(transcript_path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_type = entry.get("type", "")
+                    timestamp = entry.get("created_at")
+                    if (entry_type == "USER_INPUT"
+                            and entry.get("source") in ("USER_EXPLICIT", "USER", None, "")):
+                        user_text = _clean_antigravity_user_text(entry.get("content", ""))
+                        _append_message(messages, seen, "user", user_text, timestamp)
+                    elif entry_type == "PLANNER_RESPONSE":
+                        content = entry.get("content", "")
+                        if isinstance(content, str) and content.strip():
+                            _append_message(messages, seen, "assistant", content, timestamp)
+        except OSError:
+            pass
+        if messages:
+            parts.append("\n".join(messages))
     return _truncate_conversation("\n---\n".join(parts), max_chars)
 
 
@@ -4940,7 +4993,7 @@ def _doctor_check_sources():
         "claude-code": ("*/*.jsonl",),
         "cowork": ("*/*/local_*/.claude/projects/*/*.jsonl",),
         "codex": ("**/*.jsonl",),
-        "antigravity": ("*/*.md", "*/*.txt"),
+        "antigravity": ("*/*.md", "*/*.txt", "*/.system_generated/logs/transcript.jsonl"),
         "cursor": ("*/state.vscdb",),
         "copilot": ("*/chatSessions/*.jsonl",),
         "cline": ("*/api_conversation_history.json",),
@@ -4966,7 +5019,14 @@ def _doctor_check_sources():
                             continue  # discovery also requires local_*.json metadata
                         found.add(session_dir)
                     elif name == "antigravity":
-                        found.add(path.parent)  # several artifacts make one session
+                        session_dir = (
+                            path.parents[2]
+                            if path.name == "transcript.jsonl"
+                            and path.parent.name == "logs"
+                            and path.parents[1].name == ".system_generated"
+                            else path.parent
+                        )
+                        found.add(session_dir)  # several artifacts/transcript make one session
                     else:
                         found.add(path)
         except OSError:
