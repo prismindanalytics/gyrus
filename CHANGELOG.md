@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.24.3 — 2026-12-24
+
+- Probe `GYRUS_LOCAL_BASE_URL` first in `_detect_local_llm` and `gyrus doctor` so tunneled/non-default local LLM endpoints pass diagnostics without a local server on port 11434.
+
 ## 2026.12.24.2 — 2026-12-24
 
 - Filter Antigravity `conversation_summaries.db` metadata so automated subagent, workflow (`agent_name`, `nesting_depth > 0`, `parent_conversation_id`), and headless CLI (`CORTEX_TRAJECTORY_SOURCE_CLI`) trajectories are excluded from ingestion and `gyrus doctor` counts, while resolving workspace names directly from `workspace_uris`.

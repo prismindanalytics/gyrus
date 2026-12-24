@@ -10,7 +10,7 @@ Knowledge pages are local markdown files by default.
 https://gyrus.sh
 """
 
-__version__ = "2026.12.24.2"
+__version__ = "2026.12.24.3"
 
 import argparse
 import atexit
@@ -1939,9 +1939,18 @@ _LOCAL_LLM_CANDIDATES = [
 
 
 def _detect_local_llm(timeout=2):
-    """Probe common local-LLM ports. Returns (base_url, name, [model_ids])
-    for the first server that answers, else (None, None, [])."""
-    for base, name in _LOCAL_LLM_CANDIDATES:
+    """Probe configured and common local-LLM ports. Returns (base_url, name,
+    [model_ids]) for the first server that answers, else (None, None, [])."""
+    candidates = []
+    env_url = (os.environ.get("GYRUS_LOCAL_BASE_URL") or "").strip().rstrip("/")
+    if env_url:
+        candidates.append((env_url, "GYRUS_LOCAL_BASE_URL"))
+    candidates.extend(_LOCAL_LLM_CANDIDATES)
+    seen = set()
+    for base, name in candidates:
+        if base in seen:
+            continue
+        seen.add(base)
         req = Request(f"{base}/models",
                       headers={"Authorization": "Bearer local"})
         try:
@@ -5025,11 +5034,13 @@ def _doctor_check_env(base_dir):
             if (_resolve_model(extract)["provider"] == "local"
                     and _resolve_model(merge)["provider"] == "local"):
                 # All-local setup — probe the server
-                url = cfg.get("local_base_url") or _DEFAULT_LOCAL_BASE_URL
-                _, name, models = _detect_local_llm(timeout=2)
+                url = (os.environ.get("GYRUS_LOCAL_BASE_URL")
+                       or cfg.get("local_base_url")
+                       or _DEFAULT_LOCAL_BASE_URL)
+                detected_url, name, models = _detect_local_llm(timeout=2)
                 if models:
                     return ("ok", "API keys",
-                            f"local: {name} @ {url} ({len(models)} models)",
+                            f"local: {name} @ {detected_url or url} ({len(models)} models)",
                             None)
                 return ("fail", "API keys",
                         f"config uses local models but no server at {url}",
