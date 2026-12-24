@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.24.2 — 2026-12-24
+
+- Filter Antigravity `conversation_summaries.db` metadata so automated subagent, workflow (`agent_name`, `nesting_depth > 0`, `parent_conversation_id`), and headless CLI (`CORTEX_TRAJECTORY_SOURCE_CLI`) trajectories are excluded from ingestion and `gyrus doctor` counts, while resolving workspace names directly from `workspace_uris`.
+
 ## 2026.12.24.1 — 2026-12-24
 
 - Discover and extract Antigravity `.system_generated/logs/transcript.jsonl` conversation turns (`USER_INPUT` and `PLANNER_RESPONSE`) alongside top-level `.md`/`.txt` artifacts, and count transcript-only Antigravity sessions in `gyrus doctor`.

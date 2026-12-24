@@ -10,7 +10,7 @@ Knowledge pages are local markdown files by default.
 https://gyrus.sh
 """
 
-__version__ = "2026.12.24.1"
+__version__ = "2026.12.24.2"
 
 import argparse
 import atexit
@@ -830,14 +830,91 @@ def _antigravity_transcript_path(session_dir):
     return os.path.join(session_dir, ".system_generated", "logs", "transcript.jsonl")
 
 
+def _workspace_from_antigravity_uris(workspace_uris_raw):
+    """Extract a canonical repo folder name from Antigravity workspace_uris JSON."""
+    if not workspace_uris_raw or not isinstance(workspace_uris_raw, str):
+        return ""
+    try:
+        uris = json.loads(workspace_uris_raw)
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    if not isinstance(uris, list):
+        return ""
+    from urllib.parse import unquote
+    for uri in uris:
+        if not isinstance(uri, str) or not uri.strip():
+            continue
+        parsed = urlparse(uri.strip())
+        path = unquote(parsed.path) if parsed.scheme == "file" else uri.strip()
+        path = path.rstrip("/")
+        if not path or path.startswith(("/tmp/", "/private/tmp/", "/var/folders/")):
+            continue
+        name = Path(path).name
+        if not name:
+            continue
+        if "--claude-worktrees-" in name:
+            name = name.split("--claude-worktrees-")[0]
+        return name
+    return ""
+
+
+def _load_antigravity_metadata(brain_dir):
+    """Load conversation metadata from Antigravity's conversation_summaries.db.
+
+    Returns ``{conversation_id: {"skip": bool, "workspace": str}}`` so Gyrus can
+    exclude automated subagent/workflow/headless-CLI trajectories and resolve
+    workspace names from ``workspace_uris``. Returns ``{}`` if the DB is absent
+    or unreadable.
+    """
+    db_path = Path(brain_dir).parent / "conversation_summaries.db"
+    if not db_path.is_file():
+        return {}
+    import sqlite3
+    meta = {}
+    conn = None
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+        cur = conn.execute(
+            "SELECT conversation_id, source, agent_name, nesting_depth, "
+            "parent_conversation_id, workspace_uris "
+            "FROM conversation_summaries"
+        )
+        for cid, source, agent_name, nesting_depth, parent_id, workspace_uris in cur:
+            if not cid:
+                continue
+            is_automated = bool(
+                (agent_name or "").strip()
+                or (parent_id or "").strip()
+                or (nesting_depth or 0) > 0
+                or (source or "").strip() == "CORTEX_TRAJECTORY_SOURCE_CLI"
+            )
+            meta[str(cid)] = {
+                "skip": is_automated,
+                "workspace": _workspace_from_antigravity_uris(workspace_uris),
+            }
+    except (sqlite3.Error, OSError):
+        return {}
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return meta
+
+
 def find_antigravity_sessions(state):
     sessions = []
     if not os.path.isdir(ANTIGRAVITY_BRAIN):
         return sessions
+    meta = _load_antigravity_metadata(ANTIGRAVITY_BRAIN)
     for session_dir in glob.glob(os.path.join(ANTIGRAVITY_BRAIN, "*")):
         if not os.path.isdir(session_dir):
             continue
         session_id = Path(session_dir).name
+        info = meta.get(session_id)
+        if info and info.get("skip"):
+            continue
         md_files = glob.glob(os.path.join(session_dir, "*.md"))
         txt_files = glob.glob(os.path.join(session_dir, "*.txt"))
         all_files = md_files + txt_files
@@ -849,7 +926,10 @@ def find_antigravity_sessions(state):
         mtime = max(os.path.getmtime(f) for f in all_files)
         last_processed = state["processed_sessions"].get(f"antigravity:{session_id}", 0)
         if mtime > last_processed:
-            workspace = _extract_workspace_from_content(all_files)
+            workspace = (
+                (info.get("workspace") if info else "")
+                or _extract_workspace_from_content(all_files)
+            )
             sessions.append({
                 "type": "antigravity", "path": session_dir,
                 "session_id": session_id, "mtime": mtime,
@@ -5006,6 +5086,7 @@ def _doctor_check_sources():
         if not base:
             continue
         found = set()
+        ag_meta = _load_antigravity_metadata(base) if name == "antigravity" else {}
         try:
             for pattern in globs:
                 for path in Path(base).glob(pattern):
@@ -5026,6 +5107,9 @@ def _doctor_check_sources():
                             and path.parents[1].name == ".system_generated"
                             else path.parent
                         )
+                        info = ag_meta.get(session_dir.name)
+                        if info and info.get("skip"):
+                            continue
                         found.add(session_dir)  # several artifacts/transcript make one session
                     else:
                         found.add(path)

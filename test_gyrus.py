@@ -389,6 +389,50 @@ class TestExtractors(unittest.TestCase):
         self.assertEqual(found[0]["session_id"], "conv-abc")
         self.assertEqual(found[0]["workspace"], "beacon")
 
+    def test_antigravity_skips_subagent_and_cli_trajectories_via_summary_db(self):
+        import sqlite3
+        ag_root = Path(self.tmpdir) / "antigravity"
+        brain = ag_root / "brain"
+        for cid in ("human-1", "worker-self", "child-1", "cli-1"):
+            logs = brain / cid / ".system_generated" / "logs"
+            logs.mkdir(parents=True)
+            (logs / "transcript.jsonl").write_text(
+                json.dumps({
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": "<USER_REQUEST>hello</USER_REQUEST>",
+                }) + "\n",
+                encoding="utf-8",
+            )
+        db = ag_root / "conversation_summaries.db"
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE conversation_summaries ("
+            "conversation_id TEXT PRIMARY KEY, source TEXT, agent_name TEXT, "
+            "nesting_depth INTEGER, parent_conversation_id TEXT, workspace_uris TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("human-1", "", "", 0, "", '["file:///Users/haohu/work/checkyourmeds"]'),
+                ("worker-self", "", "self", 0, "", '["file:///Users/haohu/Documents/GitHub/kidworthy"]'),
+                ("child-1", "", "", 1, "human-1", '["file:///Users/haohu/work/checkyourmeds"]'),
+                ("cli-1", "CORTEX_TRAJECTORY_SOURCE_CLI", "", 0, "", '["file:///private/tmp/scratch"]'),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        with patch.object(ingest, "ANTIGRAVITY_BRAIN", str(brain)):
+            found = ingest.find_antigravity_sessions({"processed_sessions": {}})
+        self.assertEqual([s["session_id"] for s in found], ["human-1"])
+        self.assertEqual(found[0]["workspace"], "checkyourmeds")
+
+        with patch.dict(ingest.PATHS, {"antigravity": str(brain)}, clear=True):
+            status, _, detail, _ = ingest._doctor_check_sources()
+        self.assertEqual(status, "ok")
+        self.assertEqual(detail, "antigravity (1)")
+
     def test_extract_copilot(self):
         path = os.path.join(self.tmpdir, "chat.jsonl")
         lines = [
